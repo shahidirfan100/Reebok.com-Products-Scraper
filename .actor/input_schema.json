@@ -1,0 +1,51 @@
+{
+  "title": "Reebok.com Products Scraper",
+  "description": "Scrape Reebok product data. Provide a Reebok search, product, or collection URL, or use a keyword.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "startUrl": {
+      "title": "Reebok URL",
+      "type": "string",
+      "description": "A Reebok search, product, or collection URL. Search URLs can include q and current parameters.",
+      "editor": "textfield",
+      "prefill": "https://www.reebok.com/pages/search-results?q=shirt&current=3"
+    },
+    "keyword": {
+      "title": "Keyword",
+      "type": "string",
+      "description": "Search keyword to use when no URL is provided.",
+      "editor": "textfield",
+      "prefill": "shirt"
+    },
+    "results_wanted": {
+      "title": "Results wanted",
+      "type": "integer",
+      "description": "Maximum number of products to collect.",
+      "minimum": 1,
+      "default": 20,
+      "prefill": 20,
+      "editor": "number"
+    },
+    "max_pages": {
+      "title": "Maximum pages",
+      "type": "integer",
+      "description": "Maximum number of product feed pages to scan for collection URLs or keyword fallback.",
+      "minimum": 1,
+      "default": 5,
+      "prefill": 5,
+      "editor": "number"
+    },
+    "proxyConfiguration": {
+      "title": "Proxy configuration",
+      "type": "object",
+      "description": "Use Apify Proxy if requests are blocked from your run location.",
+      "editor": "proxy",
+      "default": {
+        "useApifyProxy": false
+      }
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

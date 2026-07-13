@@ -1,0 +1,27 @@
+{
+  "name": "reebok-products-scraper",
+  "version": "1.0",
+  "description": "Scrape product data from Reebok.com search, product, and collection URLs.",
+  "type": "module",
+  "main": "src/main.js",
+  "dependencies": {
+    "apify": "^3.7.2",
+    "impit": "^0.14.2"
+  },
+  "devDependencies": {
+    "@apify/eslint-config": "^2.0.0",
+    "eslint": "^9.29.0",
+    "eslint-config-prettier": "^10.1.5",
+    "prettier": "^3.5.3"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint",
+    "lint:fix": "eslint --fix",
+    "test": "echo \"No tests defined\""
+  },
+  "author": "Shahid Irfan",
+  "license": "ISC"
+}

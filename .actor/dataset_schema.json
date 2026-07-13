@@ -1,0 +1,77 @@
+{
+  "actorSpecification": 1,
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": [
+          "product_id",
+          "title",
+          "url",
+          "vendor",
+          "product_type",
+          "available",
+          "price",
+          "compare_at_price_min",
+          "currency",
+          "image_url",
+          "variant_count",
+          "available_variant_count"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "product_id": {
+            "label": "Product ID",
+            "format": "number"
+          },
+          "title": {
+            "label": "Title",
+            "format": "text"
+          },
+          "url": {
+            "label": "URL",
+            "format": "link"
+          },
+          "vendor": {
+            "label": "Vendor",
+            "format": "text"
+          },
+          "product_type": {
+            "label": "Type",
+            "format": "text"
+          },
+          "available": {
+            "label": "Available",
+            "format": "boolean"
+          },
+          "price": {
+            "label": "Price",
+            "format": "number"
+          },
+          "compare_at_price_min": {
+            "label": "Compare At",
+            "format": "number"
+          },
+          "currency": {
+            "label": "Currency",
+            "format": "text"
+          },
+          "image_url": {
+            "label": "Image",
+            "format": "image"
+          },
+          "variant_count": {
+            "label": "Variants",
+            "format": "number"
+          },
+          "available_variant_count": {
+            "label": "Available Variants",
+            "format": "number"
+          }
+        }
+      }
+    }
+  }
+}
