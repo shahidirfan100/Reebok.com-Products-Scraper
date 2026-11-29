@@ -32,8 +32,8 @@ Monitor Reebok.com product pages and collections to understand launches, markdow
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrl` | String | No | - | Reebok search, product, or collection URL. |
-| `keyword` | String | No | - | Search keyword used when no URL is supplied. |
+| `startUrl` | String | No | Reebok search URL with `q=shirt` | Reebok search, product, or collection URL. |
+| `keyword` | String | No | - | Keyword search. When supplied, it takes precedence and `startUrl` is ignored. |
 | `results_wanted` | Integer | No | `20` | Maximum number of products to collect. |
 | `max_pages` | Integer | No | `5` | Maximum product feed pages to scan. |
 | `proxyConfiguration` | Object | No | Apify Proxy off | Proxy settings for the run. |
@@ -143,6 +143,17 @@ Each dataset item can contain:
 }
 ```
 
+### Blocked Requests
+
+Reebok sometimes rejects product JSON and product feed requests with `HTTP 403`, depending on the run IP range. The actor then:
+
+- retries the request with other browser fingerprints (Chrome, Firefox, OkHttp, iOS) and keeps using the fingerprint that works;
+- reads the product page instead, which still carries structured product data (title, description, images, price, availability, variants);
+- falls back to search result data for products whose details stay blocked;
+- logs one summary line per run instead of an error per product.
+
+If most of a run is blocked, enable Apify Proxy with the `RESIDENTIAL` group for a different IP range.
+
 ---
 
 ## Integrations
@@ -171,7 +182,7 @@ Connect your data with:
 Yes. Paste a Reebok search URL with a `q` parameter, and the actor will collect products for that search.
 
 ### Can I use only a keyword?
-Yes. Provide `keyword` when you don't want to paste a URL.
+Yes. When `keyword` is supplied it takes precedence over `startUrl`.
 
 ### Can I scrape collection pages?
 Yes. Collection URLs such as `/collections/shoes` are supported and can return many products through pagination.

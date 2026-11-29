@@ -9,14 +9,14 @@
       "type": "string",
       "description": "A Reebok search, product, or collection URL. Search URLs can include q and current parameters.",
       "editor": "textfield",
+      "default": "https://www.reebok.com/pages/search-results?q=shirt&current=3",
       "prefill": "https://www.reebok.com/pages/search-results?q=shirt&current=3"
     },
     "keyword": {
       "title": "Keyword",
       "type": "string",
-      "description": "Search keyword to use when no URL is provided.",
-      "editor": "textfield",
-      "prefill": "shirt"
+      "description": "Search keyword. When supplied, it takes precedence and the Reebok URL is ignored.",
+      "editor": "textfield"
     },
     "results_wanted": {
       "title": "Results wanted",
@@ -24,7 +24,6 @@
       "description": "Maximum number of products to collect.",
       "minimum": 1,
       "default": 20,
-      "prefill": 20,
       "editor": "number"
     },
     "max_pages": {
@@ -33,7 +32,6 @@
       "description": "Maximum number of product feed pages to scan for collection URLs or keyword fallback.",
       "minimum": 1,
       "default": 5,
-      "prefill": 5,
       "editor": "number"
     },
     "proxyConfiguration": {

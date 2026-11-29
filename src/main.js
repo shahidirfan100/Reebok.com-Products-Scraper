@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import { Actor, log } from 'apify';
 import { Impit } from 'impit';
 
@@ -7,6 +5,8 @@ const BASE_URL = 'https://www.reebok.com';
 const PAGE_SIZE = 250;
 const REQUEST_TIMEOUT_MS = 30000;
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
+// Tried in order on HTTP 403. The first profile that works stays preferred for the rest of the run.
+const BROWSER_PROFILES = ['chrome', 'chrome136', 'firefox', 'okhttp', 'ios18'];
 
 await Actor.init();
 
@@ -187,7 +187,6 @@ function buildSuggestUrl(keyword) {
         'resources[type]': 'product',
         'resources[limit]': '10',
         'resources[options][unavailable_products]': 'last',
-        'resources[options][fields]': 'title,product_type,variants.title,vendor,tag',
     });
     return `${BASE_URL}/search/suggest.json?${params.toString()}`;
 }
@@ -261,9 +260,9 @@ function normalizeProduct(rawProduct, source) {
     const tags = Array.isArray(rawTags)
         ? rawTags
         : String(rawTags || '')
-            .split(',')
-            .map((tag) => tag.trim())
-            .filter(Boolean);
+              .split(',')
+              .map((tag) => tag.trim())
+              .filter(Boolean);
     const prices = [
         parseMoney(getField(product, ['price'])),
         parseMoney(getField(product, ['price_min'])),
@@ -322,6 +321,67 @@ function wait(ms) {
     });
 }
 
+// Reebok blocks some paths (product JSON, product feed) with HTTP 403 for particular client
+// fingerprints or IP ranges. Group the URLs so a profile that is blocked on one path is not
+// retried for that path, while the paths that still work keep using the same profile.
+function blockedPathKey(url) {
+    const { pathname } = new URL(url);
+    const productPath = pathname.match(/^(\/products\/)[^/]+?(\.json)?$/i);
+    return productPath ? `${productPath[1]}*${productPath[2] || ''}` : pathname;
+}
+
+function createHttpClient(proxyUrl) {
+    const clients = new Map();
+    const blocked = new Set();
+    let preferred = BROWSER_PROFILES[0];
+    let blockedResponses = 0;
+
+    function clientFor(browser) {
+        if (!clients.has(browser)) {
+            clients.set(browser, new Impit({ browser, ignoreTlsErrors: true, ...(proxyUrl && { proxyUrl }) }));
+        }
+        return clients.get(browser);
+    }
+
+    async function fetch(url, options) {
+        const key = blockedPathKey(url);
+        const order = [preferred, ...BROWSER_PROFILES].filter(
+            (browser, index, list) => list.indexOf(browser) === index && !blocked.has(`${browser} ${key}`),
+        );
+
+        let response;
+        for (const browser of order) {
+            let client;
+            try {
+                client = clientFor(browser);
+            } catch {
+                blocked.add(`${browser} ${key}`); // profile not available in the installed impit version
+                continue;
+            }
+
+            response = await client.fetch(url, options);
+
+            if (response.status !== 403) {
+                preferred = browser;
+                return response;
+            }
+
+            blockedResponses++;
+            blocked.add(`${browser} ${key}`);
+        }
+
+        if (!response) {
+            const error = new Error('HTTP 403');
+            error.status = 403;
+            throw error;
+        }
+
+        return response;
+    }
+
+    return { fetch, blockedRequests: () => blockedResponses };
+}
+
 async function fetchJson(client, url) {
     const maxAttempts = 3;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -337,7 +397,9 @@ async function fetchJson(client, url) {
                     await wait(delay);
                     continue;
                 }
-                throw new Error(message);
+                const error = new Error(message);
+                error.status = response.status;
+                throw error;
             }
 
             try {
@@ -346,7 +408,10 @@ async function fetchJson(client, url) {
                 throw new Error(`Malformed JSON response: ${error.message}`);
             }
         } catch (error) {
-            if (attempt >= maxAttempts || !/timeout|network|fetch|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|429|50\d/i.test(error.message)) {
+            if (
+                attempt >= maxAttempts ||
+                !/timeout|network|fetch|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|429|50\d/i.test(error.message)
+            ) {
                 throw error;
             }
 
@@ -360,28 +425,95 @@ async function fetchJson(client, url) {
 }
 
 async function getRuntimeInput() {
-    const actorInput = (await Actor.getInput()) || {};
-    if (Object.keys(actorInput).length > 0) return actorInput;
+    const actorInput = await Actor.getInput();
+    return actorInput && typeof actorInput === 'object' ? actorInput : {};
+}
 
-    try {
-        const localInput = JSON.parse(await readFile('INPUT.json', 'utf8'));
-        log.info('No runtime input found. Using local INPUT.json fallback.');
-        return localInput && typeof localInput === 'object' ? localInput : {};
-    } catch {
-        return {};
+async function fetchText(client, url) {
+    const response = await client.fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const body = await response.text();
+
+    if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
     }
+
+    return body;
+}
+
+function extractJsonLdProduct(html) {
+    for (const match of html.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+        try {
+            const parsed = JSON.parse(match[1]);
+            const blocks = Array.isArray(parsed) ? parsed : [parsed];
+            const product = blocks.find((block) => /product/i.test(String(block?.['@type'])));
+            if (product) return product;
+        } catch {
+            // ignore a malformed block and keep looking
+        }
+    }
+    return null;
+}
+
+function normalizeJsonLdProduct(data, handle, source) {
+    const offers = (Array.isArray(data?.offers) ? data.offers : [data?.offers]).filter(
+        (offer) => offer && typeof offer === 'object',
+    );
+    const variants = offers.map((offer) =>
+        cleanObject({
+            sku: offer.sku,
+            barcode: offer.gtin12 || offer.gtin13,
+            price: parseMoney(offer.price ?? offer.lowPrice),
+            available: /in\s*stock|limited|online/i.test(String(offer.availability || '')) || undefined,
+        }),
+    );
+    const prices = variants.map((variant) => variant.price).filter((price) => Number.isFinite(price));
+    const images = (Array.isArray(data?.image) ? data.image : [data?.image])
+        .filter(Boolean)
+        .map((src) => ({ src: String(src) }));
+
+    return cleanObject({
+        title: data?.name,
+        handle,
+        url: buildProductUrl(handle),
+        vendor: data?.brand?.name,
+        product_type: data?.category,
+        description_text: data?.description,
+        available: variants.some((variant) => variant.available),
+        price: prices.length ? Math.min(...prices) : null,
+        price_min: prices.length ? Math.min(...prices) : null,
+        price_max: prices.length ? Math.max(...prices) : null,
+        currency: offers[0]?.priceCurrency || 'USD',
+        image_url: images[0]?.src,
+        images,
+        skus: variants.map((variant) => variant.sku).filter(Boolean),
+        variants,
+        variant_count: variants.length,
+        source,
+    });
 }
 
 async function fetchProductByHandle(client, handle, source) {
-    const json = await fetchJson(client, buildProductJsonUrl(handle));
-    return normalizeProduct(getField(json, ['product']) || json, source);
+    try {
+        const json = await fetchJson(client, buildProductJsonUrl(handle));
+        return normalizeProduct(getField(json, ['product']) || json, source);
+    } catch (error) {
+        if (error.status !== 403) throw error;
+        // Product JSON is blocked for this client; the HTML page still carries JSON-LD product data.
+        const html = await fetchText(client, buildProductUrl(handle));
+        const data = extractJsonLdProduct(html);
+        if (!data) throw new Error('Product page has no JSON-LD data');
+        return normalizeJsonLdProduct(data, handle, `${source}_html`);
+    }
 }
 
 async function pushUnique(records, seen, limit) {
     const batch = [];
     for (const record of records) {
         if (!record || batch.length >= limit) break;
-        const key = record.product_id || record.handle || record.url;
+        // Handle/URL first: a JSON-LD fallback record has no product_id but the same handle as the feed record.
+        const key = record.handle || record.url || record.product_id;
         if (!key || seen.has(key)) continue;
         seen.add(key);
         batch.push(record);
@@ -403,35 +535,48 @@ async function scrapeKeyword(client, keyword, resultsWanted, maxPages, seen) {
     const results = getField(resources, ['results']);
     const suggestedProducts = getArrayField(results, ['products']);
     const detailed = [];
+    let blockedDetails = 0;
 
     for (const product of suggestedProducts) {
         if (saved + detailed.length >= resultsWanted) break;
         const handle = getField(product, ['handle']);
-        if (!handle) {
-            log.warning(`Skipping search product without handle for keyword "${keyword}".`);
-            continue;
-        }
+        if (!handle) continue;
         try {
             detailed.push(await fetchProductByHandle(client, handle, 'search_suggest'));
         } catch (error) {
-            log.warning(`Could not fetch product details for ${handle}: ${error.message}`);
+            if (error.status === 403) blockedDetails++;
+            else log.warning(`Could not fetch product details for ${handle}: ${error.message}`);
             detailed.push(normalizeProduct(product, 'search_suggest'));
         }
     }
+
+    if (blockedDetails) log.info(`Used search result data for ${blockedDetails} products (detail requests blocked).`);
 
     saved += await pushUnique(detailed, seen, resultsWanted - saved);
 
     if (saved >= resultsWanted) return saved;
 
-    const feedStartPage = 1;
-    for (let page = feedStartPage; page < feedStartPage + maxPages && saved < resultsWanted; page++) {
-        let json = {};
+    const feedBuilders = [buildProductsFeedUrl, (page) => buildCollectionFeedUrl('all', page)];
+    let feedIndex = 0;
+
+    for (let page = 1; page <= maxPages && saved < resultsWanted;) {
+        let json;
         try {
-            json = await fetchJson(client, buildProductsFeedUrl(page));
+            json = await fetchJson(client, feedBuilders[feedIndex](page));
         } catch (error) {
+            if (error.status === 403 && feedIndex + 1 < feedBuilders.length) {
+                feedIndex++;
+                continue;
+            }
+            if (error.status === 403) {
+                log.info('Product feed is blocked (HTTP 403); keyword results come from search suggestions only.');
+                break;
+            }
             log.warning(`Skipping keyword fallback page ${page}: ${error.message}`);
+            page++;
             continue;
         }
+
         const products = getArrayField(json, ['products']);
         if (!products.length) break;
 
@@ -441,6 +586,7 @@ async function scrapeKeyword(client, keyword, resultsWanted, maxPages, seen) {
 
         saved += await pushUnique(matched, seen, resultsWanted - saved);
         if (products.length < PAGE_SIZE) break;
+        page++;
     }
 
     return saved;
@@ -453,6 +599,10 @@ async function scrapeFeed(client, feedUrlBuilder, startPage, resultsWanted, maxP
         try {
             json = await fetchJson(client, feedUrlBuilder(page));
         } catch (error) {
+            if (error.status === 403) {
+                log.info(`${source} feed is blocked (HTTP 403); stopping this feed scan.`);
+                break;
+            }
             log.warning(`Skipping ${source} page ${page}: ${error.message}`);
             continue;
         }
@@ -467,8 +617,11 @@ async function scrapeFeed(client, feedUrlBuilder, startPage, resultsWanted, maxP
 
 async function run() {
     const input = await getRuntimeInput();
-    const startUrls = getStartUrls(input);
-    const keyword = String(input.keyword || startUrls.map(getKeywordFromUrl).find(Boolean) || '').trim();
+    const keywordInput = String(input.keyword || '').trim();
+    const urls = getStartUrls(input);
+    // Documented precedence: an explicit keyword wins, so the URL mode (and its query context) is dropped.
+    const startUrls = keywordInput ? [] : urls;
+    const keyword = keywordInput || urls.map(getKeywordFromUrl).find(Boolean) || '';
     const resultsWanted = toPositiveInteger(input.results_wanted, 20);
     const maxPages = toPositiveInteger(input.max_pages, 5);
     const seen = new Set();
@@ -477,21 +630,20 @@ async function run() {
         throw new Error('Provide either a Reebok search/product/collection URL or a keyword.');
     }
 
-    const shouldUseProxy = Boolean(input.proxyConfiguration?.useApifyProxy || input.proxyConfiguration?.proxyUrls?.length);
-    const proxyConfiguration = shouldUseProxy && Actor.isAtHome()
-        ? await Actor.createProxyConfiguration({ ...input.proxyConfiguration })
-        : null;
+    const shouldUseProxy = Boolean(
+        input.proxyConfiguration?.useApifyProxy || input.proxyConfiguration?.proxyUrls?.length,
+    );
+    const proxyConfiguration =
+        shouldUseProxy && Actor.isAtHome()
+            ? await Actor.createProxyConfiguration({ ...input.proxyConfiguration })
+            : null;
 
     if (shouldUseProxy && !Actor.isAtHome()) {
         log.info('Local run detected, skipping Apify Proxy configuration.');
     }
 
     const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl() : undefined;
-    const client = new Impit({
-        browser: 'chrome',
-        ignoreTlsErrors: true,
-        ...(proxyUrl && { proxyUrl }),
-    });
+    const client = createHttpClient(proxyUrl);
 
     let totalSaved = 0;
 
@@ -504,7 +656,11 @@ async function run() {
                 const product = await fetchProductByHandle(client, productHandle, 'product_url');
                 totalSaved += await pushUnique([product], seen, resultsWanted - totalSaved);
             } catch (error) {
-                log.warning(`Skipping product URL input: ${error.message}`);
+                if (error.status === 403) {
+                    log.info('Product URL is blocked (HTTP 403); skipping it.');
+                } else {
+                    log.warning(`Skipping product URL input: ${error.message}`);
+                }
             }
             continue;
         }
@@ -530,10 +686,8 @@ async function run() {
         totalSaved += await scrapeKeyword(client, keyword, resultsWanted - totalSaved, maxPages, seen);
     }
 
-    if (!startUrls.length && !keyword && totalSaved < resultsWanted) {
-        totalSaved += await scrapeFeed(client, buildProductsFeedUrl, 1, resultsWanted - totalSaved, maxPages, seen, 'products_feed');
-    }
-
+    const blocked = client.blockedRequests();
+    if (blocked) log.info(`Reebok returned HTTP 403 for ${blocked} requests; fallback sources were used.`);
     log.info(`Finished. Saved ${totalSaved} products.`);
 }
 
